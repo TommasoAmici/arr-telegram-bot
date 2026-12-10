@@ -66,3 +66,50 @@ func swapped(t *testing.T, url string) {
 	endpoint = url
 	t.Cleanup(func() { endpoint = was })
 }
+
+func TestIMDbID(t *testing.T) {
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.Query().Get("query")
+		w.Write([]byte(`{"results":{"bindings":[{"imdb":{"type":"literal","value":"tt0111161"}}]}}`))
+	}))
+	defer srv.Close()
+	swapped(t, srv.URL)
+
+	id, err := IMDbID(context.Background(), "Q172241")
+	if err != nil {
+		t.Fatalf("IMDbID: %v", err)
+	}
+	if id != "tt0111161" {
+		t.Errorf("id %q, want tt0111161", id)
+	}
+	if !strings.Contains(gotQuery, "wd:Q172241") || !strings.Contains(gotQuery, "wdt:P345") {
+		t.Errorf("query %q, want the item looked up by its imdb id", gotQuery)
+	}
+}
+
+func TestIMDbIDWithoutAnAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"results":{"bindings":[]}}`))
+	}))
+	defer srv.Close()
+	swapped(t, srv.URL)
+
+	if _, err := IMDbID(context.Background(), "Q172241"); err == nil {
+		t.Error("IMDbID worked, want an error saying Wikidata has no IMDb id")
+	}
+}
+
+func TestIMDbIDRefusesAnOddItem(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("asked Wikidata about a bad item")
+	}))
+	defer srv.Close()
+	swapped(t, srv.URL)
+
+	for _, qid := range []string{"", "Q", "172241", "Q172241x", "wd:Q172241"} {
+		if _, err := IMDbID(context.Background(), qid); err == nil {
+			t.Errorf("IMDbID(%q) worked, want an error", qid)
+		}
+	}
+}

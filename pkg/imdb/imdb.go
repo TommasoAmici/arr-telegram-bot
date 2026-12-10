@@ -25,14 +25,21 @@ var showKinds = map[string]bool{
 	"tvMiniSeries": true,
 }
 
-func idFromURL(rawURL string) string {
-	split := strings.Split(rawURL, "/")
-	for _, part := range split {
+// IDFromURL returns the IMDb id an IMDb address holds, such as tt0111161.
+func IDFromURL(rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+	if u.Hostname() != "imdb.com" && u.Hostname() != "www.imdb.com" {
+		return "", ErrNotIMDBUrl
+	}
+	for _, part := range strings.Split(rawURL, "/") {
 		if strings.HasPrefix(part, "tt") {
-			return part
+			return part, nil
 		}
 	}
-	return ""
+	return "", ErrNoIMDBId
 }
 
 type IMDBEntity struct {
@@ -41,16 +48,9 @@ type IMDBEntity struct {
 }
 
 func LookupIMDB(rawURL string) (*IMDBEntity, error) {
-	u, err := url.Parse(rawURL)
+	id, err := IDFromURL(rawURL)
 	if err != nil {
 		return nil, err
-	}
-	if u.Hostname() != "imdb.com" && u.Hostname() != "www.imdb.com" {
-		return nil, ErrNotIMDBUrl
-	}
-	id := idFromURL(rawURL)
-	if id == "" {
-		return nil, ErrNoIMDBId
 	}
 	return LookupID(id)
 }

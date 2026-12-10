@@ -16,6 +16,7 @@ import (
 	"github.com/tommasoamici/arr-telegram-bot/pkg/letterboxd"
 	tvdb "github.com/tommasoamici/arr-telegram-bot/pkg/tdvb"
 	"github.com/tommasoamici/arr-telegram-bot/pkg/wikidata"
+	"github.com/tommasoamici/arr-telegram-bot/pkg/wikipedia"
 	"golift.io/starr"
 	"golift.io/starr/radarr"
 	"golift.io/starr/sonarr"
@@ -167,20 +168,40 @@ func addTitle(ctx context.Context, entity imdb.IMDBEntity) error {
 	return addSeriesToSonarr(entity.ID)
 }
 
-// lookupTitle finds the title behind a link from IMDb or Letterboxd.
-func lookupTitle(rawURL string) (*imdb.IMDBEntity, error) {
-	entity, err := imdb.LookupIMDB(rawURL)
-	if err == nil || !errors.Is(err, imdb.ErrNotIMDBUrl) {
-		return entity, err
-	}
-	id, letterboxdErr := letterboxd.IMDbID(rawURL)
-	if letterboxdErr != nil {
-		if errors.Is(letterboxdErr, letterboxd.ErrNotLetterboxdUrl) {
-			return nil, err // the link is from neither site
-		}
-		return nil, letterboxdErr
+// errNoSource says the link is from none of the sites the bot reads.
+var errNoSource = errors.New("link is from no site the bot reads: imdb, letterboxd or wikipedia")
+
+// lookupTitle finds the title behind a link from IMDb, Letterboxd or
+// Wikipedia.
+func lookupTitle(ctx context.Context, rawURL string) (*imdb.IMDBEntity, error) {
+	id, err := imdbID(ctx, rawURL)
+	if err != nil {
+		return nil, err
 	}
 	return imdb.LookupID(id)
+}
+
+// imdbID finds the IMDb id behind a link, whichever of those sites it is
+// from.
+func imdbID(ctx context.Context, rawURL string) (string, error) {
+	if id, err := imdb.IDFromURL(rawURL); err == nil {
+		return id, nil
+	} else if !errors.Is(err, imdb.ErrNotIMDBUrl) {
+		return "", err
+	}
+	if id, err := letterboxd.IMDbID(rawURL); err == nil {
+		return id, nil
+	} else if !errors.Is(err, letterboxd.ErrNotLetterboxdUrl) {
+		return "", err
+	}
+	item, err := wikipedia.WikidataID(rawURL)
+	if errors.Is(err, wikipedia.ErrNotWikipediaUrl) {
+		return "", errNoSource
+	}
+	if err != nil {
+		return "", err
+	}
+	return wikidata.IMDbID(ctx, item)
 }
 
 func handler(ctx context.Context, b *bot.Bot, update *models.Update) {
@@ -197,7 +218,7 @@ func handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 		}
 		slog.Info("url found", "url", url)
 
-		entity, err := lookupTitle(url)
+		entity, err := lookupTitle(ctx, url)
 		if err != nil {
 			slog.Error("failed to find a title behind the url", "err", err)
 			continue
