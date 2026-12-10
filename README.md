@@ -1,7 +1,8 @@
 # arr-telegram-bot
 
 A Telegram bot that listens to incoming messages and finds movies and shows
-from IMDB links to add in Radarr, Sonarr or HolyArrs.
+from IMDB and Letterboxd links to add in Radarr, Sonarr or HolyArrs. A
+Letterboxd link works the same way, `boxd.it` short links included.
 
 The bot itself is silent, so I suggest you use the same token in Radarr and
 Sonarr as well so that you get notifications when shows and movies are

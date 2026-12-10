@@ -52,6 +52,11 @@ func LookupIMDB(rawURL string) (*IMDBEntity, error) {
 	if id == "" {
 		return nil, ErrNoIMDBId
 	}
+	return LookupID(id)
+}
+
+// LookupID tells a movie from a show for an IMDb id, such as tt10048342.
+func LookupID(id string) (*IMDBEntity, error) {
 	kind, err := kindOf(id)
 	if err != nil {
 		return nil, err

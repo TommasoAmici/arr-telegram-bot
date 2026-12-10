@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -12,6 +13,7 @@ import (
 	"github.com/go-telegram/bot/models"
 	"github.com/tommasoamici/arr-telegram-bot/pkg/holyarrs"
 	imdb "github.com/tommasoamici/arr-telegram-bot/pkg/imdb"
+	"github.com/tommasoamici/arr-telegram-bot/pkg/letterboxd"
 	tvdb "github.com/tommasoamici/arr-telegram-bot/pkg/tdvb"
 	"github.com/tommasoamici/arr-telegram-bot/pkg/wikidata"
 	"golift.io/starr"
@@ -165,6 +167,22 @@ func addTitle(ctx context.Context, entity imdb.IMDBEntity) error {
 	return addSeriesToSonarr(entity.ID)
 }
 
+// lookupTitle finds the title behind a link from IMDb or Letterboxd.
+func lookupTitle(rawURL string) (*imdb.IMDBEntity, error) {
+	entity, err := imdb.LookupIMDB(rawURL)
+	if err == nil || !errors.Is(err, imdb.ErrNotIMDBUrl) {
+		return entity, err
+	}
+	id, letterboxdErr := letterboxd.IMDbID(rawURL)
+	if letterboxdErr != nil {
+		if errors.Is(letterboxdErr, letterboxd.ErrNotLetterboxdUrl) {
+			return nil, err // the link is from neither site
+		}
+		return nil, letterboxdErr
+	}
+	return imdb.LookupID(id)
+}
+
 func handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 	for _, e := range update.Message.Entities {
 		var url string
@@ -179,9 +197,9 @@ func handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 		}
 		slog.Info("url found", "url", url)
 
-		entity, err := imdb.LookupIMDB(url)
+		entity, err := lookupTitle(url)
 		if err != nil {
-			slog.Error("failed to lookup url in imdb", "err", err)
+			slog.Error("failed to find a title behind the url", "err", err)
 			continue
 		}
 		if err := addTitle(ctx, *entity); err != nil {
