@@ -10,15 +10,22 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/tommasoamici/arr-telegram-bot/pkg/holyarrs"
 	imdb "github.com/tommasoamici/arr-telegram-bot/pkg/imdb"
 	tvdb "github.com/tommasoamici/arr-telegram-bot/pkg/tdvb"
+	"github.com/tommasoamici/arr-telegram-bot/pkg/wikidata"
 	"golift.io/starr"
 	"golift.io/starr/radarr"
 	"golift.io/starr/sonarr"
 )
 
 type Config struct {
-	TelegramToken          string
+	TelegramToken string
+
+	// HolyArrs takes the places of Radarr and Sonarr when it is set.
+	HolyArrsHost   string
+	HolyArrsAPIKey string
+
 	RadarrHost             string
 	RadarrToken            string
 	RadarrRoot             string
@@ -31,16 +38,33 @@ type Config struct {
 
 var cfg Config
 
+var holyArrs *holyarrs.Client
+
 func initConfig() {
 	slog.Info("reading configuration from environment")
 	cfg = Config{
-		TelegramToken: os.Getenv("TELEGRAM_TOKEN"),
-		RadarrHost:    os.Getenv("RADARR_HOST"),
-		RadarrToken:   os.Getenv("RADARR_TOKEN"),
-		RadarrRoot:    os.Getenv("RADARR_ROOT"),
-		SonarrHost:    os.Getenv("SONARR_HOST"),
-		SonarrToken:   os.Getenv("SONARR_TOKEN"),
-		SonarrRoot:    os.Getenv("SONARR_ROOT"),
+		TelegramToken:  os.Getenv("TELEGRAM_TOKEN"),
+		HolyArrsHost:   os.Getenv("HOLYARRS_HOST"),
+		HolyArrsAPIKey: os.Getenv("HOLYARRS_API_KEY"),
+		RadarrHost:     os.Getenv("RADARR_HOST"),
+		RadarrToken:    os.Getenv("RADARR_TOKEN"),
+		RadarrRoot:     os.Getenv("RADARR_ROOT"),
+		SonarrHost:     os.Getenv("SONARR_HOST"),
+		SonarrToken:    os.Getenv("SONARR_TOKEN"),
+		SonarrRoot:     os.Getenv("SONARR_ROOT"),
+	}
+	if cfg.HolyArrsHost != "" || cfg.HolyArrsAPIKey != "" {
+		if cfg.HolyArrsHost == "" || cfg.HolyArrsAPIKey == "" {
+			slog.Error("HOLYARRS_HOST and HOLYARRS_API_KEY must be set together")
+			os.Exit(1)
+		}
+		client, err := holyarrs.New(cfg.HolyArrsHost, cfg.HolyArrsAPIKey)
+		if err != nil {
+			slog.Error("HOLYARRS_HOST is not usable", "host", cfg.HolyArrsHost, "err", err)
+			os.Exit(1)
+		}
+		holyArrs = client
+		return
 	}
 	radarrQP, err := strconv.ParseInt(os.Getenv("RADARR_QUALITY_PROFILE_ID"), 10, 64)
 	if err != nil {
@@ -110,6 +134,37 @@ func addSeriesToSonarr(imdbID string) error {
 	return err
 }
 
+func addMovieToHolyArrs(ctx context.Context, imdbID string) error {
+	slog.Info("asking holyarrs for movie", "imdb_id", imdbID)
+
+	tmdbID, err := wikidata.TMDBMovieID(ctx, imdbID)
+	if err != nil {
+		return err
+	}
+	return holyArrs.AskMovie(ctx, tmdbID)
+}
+
+func addSeriesToHolyArrs(ctx context.Context, imdbID string) error {
+	slog.Info("asking holyarrs for show", "imdb_id", imdbID)
+
+	return holyArrs.AskShow(ctx, imdbID)
+}
+
+// addTitle adds the title through HolyArrs when it is set up, else through
+// Radarr and Sonarr.
+func addTitle(ctx context.Context, entity imdb.IMDBEntity) error {
+	if holyArrs != nil {
+		if entity.IsMovie {
+			return addMovieToHolyArrs(ctx, entity.ID)
+		}
+		return addSeriesToHolyArrs(ctx, entity.ID)
+	}
+	if entity.IsMovie {
+		return addMovieToRadarr(entity.ID)
+	}
+	return addSeriesToSonarr(entity.ID)
+}
+
 func handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 	for _, e := range update.Message.Entities {
 		var url string
@@ -124,20 +179,13 @@ func handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 		}
 		slog.Info("url found", "url", url)
 
-		imdb, err := imdb.LookupIMDB(url)
+		entity, err := imdb.LookupIMDB(url)
 		if err != nil {
 			slog.Error("failed to lookup url in imdb", "err", err)
+			continue
 		}
-		if imdb.IsMovie {
-			err = addMovieToRadarr(imdb.ID)
-			if err != nil {
-				slog.Error("failed to add movie to radarr", "err", err)
-			}
-		} else {
-			err = addSeriesToSonarr(imdb.ID)
-			if err != nil {
-				slog.Error("failed to add series to sonarr", "err", err)
-			}
+		if err := addTitle(ctx, *entity); err != nil {
+			slog.Error("failed to add title", "err", err, "imdb_id", entity.ID, "is_movie", entity.IsMovie)
 		}
 	}
 }

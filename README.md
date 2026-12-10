@@ -1,7 +1,7 @@
 # arr-telegram-bot
 
 A Telegram bot that listens to incoming messages and finds movies and shows
-from IMDB links to add in Radarr and Sonarr.
+from IMDB links to add in Radarr, Sonarr or HolyArrs.
 
 The bot itself is silent, so I suggest you use the same token in Radarr and
 Sonarr as well so that you get notifications when shows and movies are
@@ -17,9 +17,28 @@ docker run --rm tommasoamici/arr-telegram-bot:latest
 
 ### Configure environment
 
-You'll need to provide the following variables to the container.
+You'll need to provide this variable to the container.
 
 - `TELEGRAM_TOKEN`: ask BotFather for one
+
+Then either HolyArrs, or Radarr and Sonarr.
+
+#### HolyArrs
+
+- `HOLYARRS_HOST`: the address of your HolyArrs, such as `http://server:6262`,
+  with the URL base in front if you set one
+- `HOLYARRS_API_KEY`: a key made in Settings > API > API keys, with the `write`
+  scope and made by someone who may ask for titles
+
+A movie is asked by its TMDB id, which the bot looks up on Wikidata from the
+IMDb id; a show is asked by its IMDb id. Asks come from the person who made the
+key, so HolyArrs' weekly limits and request rules apply: approve them on the
+Requests page, or set your rules so they are approved for you.
+
+When `HOLYARRS_HOST` is set, the Radarr and Sonarr settings are ignored.
+
+#### Radarr and Sonarr
+
 - `RADARR_HOST`
 - `RADARR_TOKEN`
 - `RADARR_ROOT`: the directory where you store your media
