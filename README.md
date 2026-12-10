@@ -23,7 +23,10 @@ You'll need to provide this variable to the container.
 
 - `TELEGRAM_TOKEN`: ask BotFather for one
 
-Then either HolyArrs, or Radarr and Sonarr.
+Then set up any of HolyArrs, Radarr and Sonarr. Each is optional, and a title
+goes to every one of them you set up: with only Sonarr, shows are added and
+movies are left alone. An app whose settings are only half filled in is left
+out too, and the log names the variables it is missing.
 
 #### HolyArrs
 
@@ -37,18 +40,18 @@ IMDb id; a show is asked by its IMDb id. Asks come from the person who made the
 key, so HolyArrs' weekly limits and request rules apply: approve them on the
 Requests page, or set your rules so they are approved for you.
 
-When `HOLYARRS_HOST` is set, the Radarr and Sonarr settings are ignored.
-
 #### Radarr and Sonarr
+
+Every variable of an app you set up is needed.
 
 - `RADARR_HOST`
 - `RADARR_TOKEN`
 - `RADARR_ROOT`: the directory where you store your media
-- `RADARR_QUALITY_PROFILE`: defaults to "HD - 720p/1080p"
+- `RADARR_QUALITY_PROFILE_ID`: the number of the quality profile to use
 - `SONARR_HOST`
 - `SONARR_TOKEN`
 - `SONARR_ROOT`: the directory where you store your media
-- `SONARR_QUALITY_PROFILE`: defaults to "HD - 720p/1080p"
+- `SONARR_QUALITY_PROFILE_ID`: the number of the quality profile to use
 
 ## Why not use Addarr?
 

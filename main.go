@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-telegram/bot"
@@ -25,7 +26,6 @@ import (
 type Config struct {
 	TelegramToken string
 
-	// HolyArrs takes the places of Radarr and Sonarr when it is set.
 	HolyArrsHost   string
 	HolyArrsAPIKey string
 
@@ -39,56 +39,140 @@ type Config struct {
 	SonarrQualityProfileID int64
 }
 
+// app is one place titles are added to: its name for the log, and the call
+// that adds a movie and the one that adds a show. A nil call means the app
+// takes no titles of that kind.
+type app struct {
+	name  string
+	movie func(ctx context.Context, imdbID string) error
+	show  func(ctx context.Context, imdbID string) error
+}
+
+// setting is one variable an app is set up with.
+type setting struct {
+	name  string
+	value string
+}
+
+// getenv reads the environment; tests put their own in.
+var getenv = os.Getenv
+
 var cfg Config
+
+// apps are the apps set up in the environment. Every app is optional: a
+// title goes to each one that is set up and takes its kind.
+var apps []app
 
 var holyArrs *holyarrs.Client
 
 func initConfig() {
 	slog.Info("reading configuration from environment")
 	cfg = Config{
-		TelegramToken:  os.Getenv("TELEGRAM_TOKEN"),
-		HolyArrsHost:   os.Getenv("HOLYARRS_HOST"),
-		HolyArrsAPIKey: os.Getenv("HOLYARRS_API_KEY"),
-		RadarrHost:     os.Getenv("RADARR_HOST"),
-		RadarrToken:    os.Getenv("RADARR_TOKEN"),
-		RadarrRoot:     os.Getenv("RADARR_ROOT"),
-		SonarrHost:     os.Getenv("SONARR_HOST"),
-		SonarrToken:    os.Getenv("SONARR_TOKEN"),
-		SonarrRoot:     os.Getenv("SONARR_ROOT"),
+		TelegramToken:  getenv("TELEGRAM_TOKEN"),
+		HolyArrsHost:   getenv("HOLYARRS_HOST"),
+		HolyArrsAPIKey: getenv("HOLYARRS_API_KEY"),
+		RadarrHost:     getenv("RADARR_HOST"),
+		RadarrToken:    getenv("RADARR_TOKEN"),
+		RadarrRoot:     getenv("RADARR_ROOT"),
+		SonarrHost:     getenv("SONARR_HOST"),
+		SonarrToken:    getenv("SONARR_TOKEN"),
+		SonarrRoot:     getenv("SONARR_ROOT"),
 	}
-	if cfg.HolyArrsHost != "" || cfg.HolyArrsAPIKey != "" {
-		if cfg.HolyArrsHost == "" || cfg.HolyArrsAPIKey == "" {
-			slog.Error("HOLYARRS_HOST and HOLYARRS_API_KEY must be set together")
-			os.Exit(1)
-		}
-		client, err := holyarrs.New(cfg.HolyArrsHost, cfg.HolyArrsAPIKey)
-		if err != nil {
-			slog.Error("HOLYARRS_HOST is not usable", "host", cfg.HolyArrsHost, "err", err)
-			os.Exit(1)
-		}
-		holyArrs = client
-		return
+	apps, holyArrs = nil, nil
+	if a, ok := holyArrsFromEnv(); ok {
+		apps = append(apps, a)
 	}
-	radarrQP, err := strconv.ParseInt(os.Getenv("RADARR_QUALITY_PROFILE_ID"), 10, 64)
-	if err != nil {
-		slog.Error("RADARR_QUALITY_PROFILE_ID must be an integer")
-		os.Exit(1)
+	if a, ok := radarrFromEnv(); ok {
+		apps = append(apps, a)
 	}
-	cfg.RadarrQualityProfileID = radarrQP
-	sonarrQP, err := strconv.ParseInt(os.Getenv("SONARR_QUALITY_PROFILE_ID"), 10, 64)
-	if err != nil {
-		slog.Error("SONARR_QUALITY_PROFILE_ID must be an integer")
-		os.Exit(1)
+	if a, ok := sonarrFromEnv(); ok {
+		apps = append(apps, a)
 	}
-	cfg.SonarrQualityProfileID = sonarrQP
+	if len(apps) == 0 {
+		slog.Warn("no app is set up: nothing will be added")
+	}
 }
 
-func addMovieToRadarr(imdbID string) error {
+// holyArrsFromEnv sets up HolyArrs when its address and key are set.
+func holyArrsFromEnv() (app, bool) {
+	if !setUp("HolyArrs", setting{"HOLYARRS_HOST", cfg.HolyArrsHost}, setting{"HOLYARRS_API_KEY", cfg.HolyArrsAPIKey}) {
+		return app{}, false
+	}
+	client, err := holyarrs.New(cfg.HolyArrsHost, cfg.HolyArrsAPIKey)
+	if err != nil {
+		slog.Warn("leaving HolyArrs out", "err", err)
+		return app{}, false
+	}
+	holyArrs = client
+	return app{name: "holyarrs", movie: addMovieToHolyArrs, show: addSeriesToHolyArrs}, true
+}
+
+// radarrFromEnv sets up Radarr when everything its add asks for is set.
+func radarrFromEnv() (app, bool) {
+	profile := getenv("RADARR_QUALITY_PROFILE_ID")
+	if !setUp("Radarr",
+		setting{"RADARR_HOST", cfg.RadarrHost},
+		setting{"RADARR_TOKEN", cfg.RadarrToken},
+		setting{"RADARR_ROOT", cfg.RadarrRoot},
+		setting{"RADARR_QUALITY_PROFILE_ID", profile},
+	) {
+		return app{}, false
+	}
+	id, err := strconv.ParseInt(profile, 10, 64)
+	if err != nil {
+		slog.Warn("leaving Radarr out: RADARR_QUALITY_PROFILE_ID must be an integer")
+		return app{}, false
+	}
+	cfg.RadarrQualityProfileID = id
+	return app{name: "radarr", movie: addMovieToRadarr}, true
+}
+
+// sonarrFromEnv sets up Sonarr when everything its add asks for is set.
+func sonarrFromEnv() (app, bool) {
+	profile := getenv("SONARR_QUALITY_PROFILE_ID")
+	if !setUp("Sonarr",
+		setting{"SONARR_HOST", cfg.SonarrHost},
+		setting{"SONARR_TOKEN", cfg.SonarrToken},
+		setting{"SONARR_ROOT", cfg.SonarrRoot},
+		setting{"SONARR_QUALITY_PROFILE_ID", profile},
+	) {
+		return app{}, false
+	}
+	id, err := strconv.ParseInt(profile, 10, 64)
+	if err != nil {
+		slog.Warn("leaving Sonarr out: SONARR_QUALITY_PROFILE_ID must be an integer")
+		return app{}, false
+	}
+	cfg.SonarrQualityProfileID = id
+	return app{name: "sonarr", show: addSeriesToSonarr}, true
+}
+
+// setUp says whether every setting of an app is filled in. An app with none
+// of them is not set up at all, which is fine; one with only some is a
+// mistake, and the log says which are missing.
+func setUp(name string, settings ...setting) bool {
+	var unset []string
+	for _, s := range settings {
+		if strings.TrimSpace(s.value) == "" {
+			unset = append(unset, s.name)
+		}
+	}
+	switch {
+	case len(unset) == len(settings):
+		return false
+	case len(unset) > 0:
+		slog.Warn("leaving "+name+" out, these are not set", "unset", strings.Join(unset, ", "))
+		return false
+	}
+	return true
+}
+
+func addMovieToRadarr(ctx context.Context, imdbID string) error {
 	slog.Info("adding movie to radarr", "imdb_id", imdbID)
 
 	c := starr.New(cfg.RadarrToken, cfg.RadarrHost, 5*time.Second)
 	r := radarr.New(c)
-	mov, err := r.LookupIMDB(imdbID)
+	mov, err := r.LookupIMDBContext(ctx, imdbID)
 	if err != nil {
 		slog.Error("failed to lookup movie in IMDB")
 		return err
@@ -105,11 +189,11 @@ func addMovieToRadarr(imdbID string) error {
 		RootFolderPath:      cfg.RadarrRoot,
 		TmdbID:              mov.TmdbID,
 	}
-	_, err = r.AddMovie(&movie)
+	_, err = r.AddMovieContext(ctx, &movie)
 	return err
 }
 
-func addSeriesToSonarr(imdbID string) error {
+func addSeriesToSonarr(ctx context.Context, imdbID string) error {
 	slog.Info("adding series to sonarr", "imdb_id", imdbID)
 
 	tvdb, err := tvdb.LookupFromIMDBId(imdbID)
@@ -133,7 +217,7 @@ func addSeriesToSonarr(imdbID string) error {
 		RootFolderPath:   cfg.SonarrRoot,
 		AddOptions:       &addOptions,
 	}
-	_, err = s.AddSeries(&toAdd)
+	_, err = s.AddSeriesContext(ctx, &toAdd)
 	return err
 }
 
@@ -153,19 +237,21 @@ func addSeriesToHolyArrs(ctx context.Context, imdbID string) error {
 	return holyArrs.AskShow(ctx, imdbID)
 }
 
-// addTitle adds the title through HolyArrs when it is set up, else through
-// Radarr and Sonarr.
-func addTitle(ctx context.Context, entity imdb.IMDBEntity) error {
-	if holyArrs != nil {
-		if entity.IsMovie {
-			return addMovieToHolyArrs(ctx, entity.ID)
+// addTitle adds the title to every app set up for its kind. One app
+// refusing a title does not keep it from the others.
+func addTitle(ctx context.Context, entity imdb.IMDBEntity) {
+	for _, a := range apps {
+		add := a.movie
+		if !entity.IsMovie {
+			add = a.show
 		}
-		return addSeriesToHolyArrs(ctx, entity.ID)
+		if add == nil {
+			continue
+		}
+		if err := add(ctx, entity.ID); err != nil {
+			slog.Error("failed to add title", "app", a.name, "imdb_id", entity.ID, "err", err)
+		}
 	}
-	if entity.IsMovie {
-		return addMovieToRadarr(entity.ID)
-	}
-	return addSeriesToSonarr(entity.ID)
 }
 
 // errNoSource says the link is from none of the sites the bot reads.
@@ -223,9 +309,7 @@ func handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 			slog.Error("failed to find a title behind the url", "err", err)
 			continue
 		}
-		if err := addTitle(ctx, *entity); err != nil {
-			slog.Error("failed to add title", "err", err, "imdb_id", entity.ID, "is_movie", entity.IsMovie)
-		}
+		addTitle(ctx, *entity)
 	}
 }
 
